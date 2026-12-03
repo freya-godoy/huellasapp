@@ -1,0 +1,22 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Catálogo público: React lee esto sin login
+    match /organizaciones/{orgId} {
+      allow read: if true;
+    }
+
+    match /publicaciones/{publicacionId} {
+      allow read: if true;
+    }
+
+    // Cada admin puede leer solo su propio documento (para saber su orgId y rol en el frontend)
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // solicitudes: sin regla = denegado. Todas las escrituras: denegadas.
+  }
+}
