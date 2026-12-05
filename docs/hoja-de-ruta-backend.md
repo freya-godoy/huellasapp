@@ -13,8 +13,8 @@
 |---|---|---|---|---|
 |1|Setup del backend|Express + firebase-admin + endpoint `/api/health` que confirma la conexión con Firestore|`feature/setup-backend`|Terminado|
 |2|Modelo de datos y reglas de Firestore|Estructura de las colecciones; reglas (escritura bloqueada, lectura pública solo de lo que usa el catálogo); script seed con la primera asociación|`feature/modelo-datos`|Terminado|
-|3|Autenticación y permisos|Primera admin en Firebase Auth + `usuarios/{uid}`; middleware que verifica el ID token y carga `orgId` y rol|`feature/auth`|Siguiente|
-|4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Pendiente|
+|3|Autenticación y permisos|Primera admin en Firebase Auth + `usuarios/{uid}`; middleware que verifica el ID token y carga `orgId` y rol|`feature/auth`|Terminado|
+|4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Siguiente|
 |5|Publicaciones|Alta, edición y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Pendiente|
 |6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación|`feature/imagenes`|Pendiente|
 |7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Pendiente|
@@ -42,9 +42,11 @@ huellasapp/
     ├── scripts/
     │   └── seed.js         (crea una organización con create(); falla si ya existe)
     └── src/
-        ├── index.js        (app Express, rutas /api/health y /api/health/db, listen)
-        └── config/
-            └── firebase.js (initializeApp con cert(...) desde process.env, exporta db)
+        ├── index.js        (app Express, rutas /api/health, /api/health/db y /api/admin/yo, listen)
+        ├── config/
+        │   └── firebase.js (initializeApp con cert(...) desde process.env, exporta db y auth)
+        └── middlewares/
+            └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
 ```
 
 Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1.
@@ -53,6 +55,7 @@ Endpoints:
 
 - `GET /api/health` → `{ ok: true }`
 - `GET /api/health/db` → `{ ok: true, colecciones: [...] }` (usa `db.listCollections()`; confirma credenciales y conexión)
+- `GET /api/admin/yo` (requiere `Authorization: Bearer <idToken>`) → `{ uid, orgId, rol }`. 401 sin token o con token inválido; 403 si la usuaria no tiene documento en `usuarios`.
 
 ## Modelo de datos
 
@@ -84,7 +87,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 
 - `package.json` con `"type": "module"`: en imports propios la extensión `.js` es obligatoria.
 - Sin nodemon ni dotenv: se usan `node --watch` y `--env-file-if-exists=.env` (nativos de Node 24). Al cambiar el `.env` hay que reiniciar a mano.
-- Express 5: los errores en rutas `async` se capturan solos (sin try/catch).
+- Express 5: los errores en rutas `async` se capturan solos (sin try/catch) y responden 500. Excepción: en `verificarToken` se usa try/catch solo en `verifyIdToken`, para responder 401 (error del cliente) en vez de 500.
 - `FIREBASE_PRIVATE_KEY` se lee sin `.replace(/\\n/g, '\n')` (YAGNI): en local, Node expande los `\n` del `.env` entre comillas dobles. Confirmado funcionando.
 - Puerto: `process.env.PORT || 3000` (Render asigna el puerto).
 - `express.json()` se agrega recién cuando haya rutas POST/PUT.
@@ -94,6 +97,11 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Sin Firebase CLI: `firestore.rules` del repo es la fuente de verdad y se pega a mano en la consola (Firestore → Reglas → Publicar). Se prueban con el Rules Playground.
 - Seed: `npm run seed` (usa `--env-file=.env`, solo local). Usa `create()`, así falla con `ALREADY_EXISTS` en lugar de pisar datos. Cierra la conexión con `db.terminate()`. Sin publicaciones de ejemplo.
 - Mercado Pago va integrado por API, no con links pegados: es requisito del proyecto (monto libre, suscripciones y `recaudado` automático).
+- Las admins se crean a mano en la consola: usuaria en Authentication + documento `usuarios/{uid}` (ID = uid) con `orgId` y `rol`. Sin endpoint de alta por ahora (YAGNI). Login solo con correo/contraseña y **registro público bloqueado** (Authentication → Configuración → Acciones del usuario).
+- Autenticación: el frontend manda `Authorization: Bearer <ID token>`. `verificarToken` lo valida con `auth.verifyIdToken()` y lee `usuarios/{uid}`. Firebase Auth solo confirma la identidad; los permisos (`orgId`, `rol`) salen de `usuarios`, no de custom claims. Deja `req.usuario = { uid, orgId, rol }` para las rutas.
+- 401 = no sabemos quién es (falta el token o es inválido/vencido); 403 = sabemos quién es pero no tiene documento en `usuarios`.
+- Las rutas van directo en `index.js` mientras sean pocas; el `express.Router` por módulo arranca en el Módulo 4.
+- Pruebas con token sin frontend: `POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=<Web API Key>` (Auth en None) con `{ email, password, returnSecureToken: true }` → usar `idToken` como Bearer. El token dura 1 hora. La Web API Key (`AIza...`) está en Configuración del proyecto → Tus apps → `huellasapp-web`.
 
 ## Pendientes con datos reales
 
@@ -106,7 +114,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 
 ## Mensaje de arranque para cada sesión nueva
 
-Abrir una sesión nueva de Claude Code por módulo y pegar:
+Abrir una sesión nueva de Claude Code (o usar `/clear`) por módulo y pegar:
 
 ```
 Empezamos el Módulo N — <nombre>.
