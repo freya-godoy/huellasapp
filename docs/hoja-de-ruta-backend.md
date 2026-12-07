@@ -15,8 +15,8 @@
 |2|Modelo de datos y reglas de Firestore|Estructura de las colecciones; reglas (escritura bloqueada, lectura pública solo de lo que usa el catálogo); script seed con la primera asociación|`feature/modelo-datos`|Terminado|
 |3|Autenticación y permisos|Primera admin en Firebase Auth + `usuarios/{uid}`; middleware que verifica el ID token y carga `orgId` y rol|`feature/auth`|Terminado|
 |4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Terminado|
-|5|Publicaciones|Alta, edición y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Siguiente|
-|6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación|`feature/imagenes`|Pendiente|
+|5|Publicaciones|Alta, edición, borrado y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Terminado|
+|6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación; borrado de las imágenes al eliminar la publicación|`feature/imagenes`|Siguiente|
 |7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Pendiente|
 |8|Deploy en Render|Variables de entorno, CORS para el dominio del frontend, prueba final en producción; URL pública necesaria para los webhooks de Mercado Pago|`feature/deploy`|Pendiente|
 |9|Mercado Pago: pagos|Carga del access token de cada asociación en `credenciales`; donaciones (montos rápidos + monto libre) y aportes a casos urgentes con Checkout Pro; webhook que registra el pago en `pagos` y actualiza `recaudado`; pruebas en sandbox|`feature/mp-pagos`|Pendiente|
@@ -48,7 +48,8 @@ huellasapp/
         ├── middlewares/
         │   └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
         └── rutas/
-            └── organizacion.js (PATCH de la organización propia, con validación y limpieza)
+            ├── organizacion.js (PATCH de la organización propia, con validación y limpieza)
+            └── publicaciones.js (POST, PATCH y DELETE de publicaciones de la asociación propia)
 ```
 
 Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1.
@@ -59,6 +60,9 @@ Endpoints:
 - `GET /api/health/db` → `{ ok: true, colecciones: [...] }` (usa `db.listCollections()`; confirma credenciales y conexión)
 - `GET /api/admin/yo` (requiere `Authorization: Bearer <idToken>`) → `{ uid, orgId, rol }`. 401 sin token o con token inválido; 403 si la usuaria no tiene documento en `usuarios`.
 - `PATCH /api/admin/organizacion` (requiere Bearer) → edita la organización de la admin logueada (`orgId` sale de `req.usuario`). Body parcial con cualquiera de: `nombre`, `alias` (texto no vacío), `whatsapp` (10 a 15 dígitos, string), `cbu` (22 dígitos, string), `nivelesPadrinazgo` (`[{ nombre, monto > 0 }]`), `insumos` (`[string]`). Responde `{ ok: true, cambios }`. 400 si un campo es inválido o no vino ningún campo permitido; 401 sin token; 403 si es superadmin (`orgId` null).
+- `POST /api/admin/publicaciones` (requiere Bearer) → crea una publicación en la asociación de la admin. Todos los campos son obligatorios: `nombre`, `especie`, `sexo`, `edad`, `tamanio`, `descripcion` (puede ir vacía), `estado`, `enAdopcion`, `buscaPadrinos` (booleanos) y `urgente` (`null` o `{ motivo, meta > 0 }`). Tiene que tener al menos una causa. El backend agrega `orgId`, `imagenes: []`, `urgente.recaudado: 0` y las fechas. Responde 201 `{ ok: true, id }`. 400 si falta o es inválido un campo o no tiene causa; 403 si es superadmin.
+- `PATCH /api/admin/publicaciones/:id` (requiere Bearer) → edición parcial con los mismos campos; el cambio rápido de estado es `{ estado }`. Conserva `urgente.recaudado`. Responde `{ ok: true, cambios }`. 400 si un campo es inválido, si no vino ningún campo o si queda sin causa; 404 si no existe o es de otra asociación.
+- `DELETE /api/admin/publicaciones/:id` (requiere Bearer) → borra la publicación. Responde `{ ok: true }`. 404 si no existe o es de otra asociación.
 
 ## Modelo de datos
 
@@ -113,15 +117,37 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Limpieza antes de guardar: de cada nivel solo `{ nombre, monto }` (nombre con trim) y los insumos con trim, porque `organizaciones` es pública y no debe guardar campos de más.
 - Edición con `update()` (no `set()`): toca solo los campos enviados. Los arrays (`nivelesPadrinazgo`, `insumos`) se reemplazan enteros; el frontend manda la lista completa.
 - Si el `orgId` de una admin apunta a una organización inexistente, `update()` falla y responde 500 a propósito: es un dato mal cargado, no un error del cliente.
+- Publicaciones: el mismo patrón `VALIDACIONES` que en organización, con `validarCampos(body, esAlta)` compartido. En el alta todos los campos son obligatorios (`urgente: null` si no es urgente); en la edición se validan solo los que vienen.
+- La superadmin queda bloqueada con un middleware `router.use` en el router de publicaciones (403), en lugar de repetir el chequeo en cada ruta.
+- Toda publicación tiene al menos una causa (`enAdopcion`, `buscaPadrinos` o `urgente`); si no, no aparecería en ningún catálogo. En el PATCH se chequea sobre el resultado final (`{ ...actual, ...cambios }`).
+- El cambio rápido de estado usa el mismo PATCH, sin endpoint aparte (YAGNI).
+- Pertenencia con `esDeLaOrg(snap, orgId)`. Si la publicación no existe o es de otra asociación responde 404 en los dos casos, para no revelar IDs ajenos.
+- El PATCH usa `db.runTransaction` porque lee antes de escribir: conserva `urgente.recaudado` aunque el webhook lo modifique al mismo tiempo. La transacción devuelve un resultado y se responde afuera, porque Firestore puede reintentarla.
+- `urgente: null` quita el caso y su recaudado; el historial queda en `pagos`. Si se vuelve a activar, `recaudado` arranca en 0.
+- El DELETE no usa transacción: solo chequea pertenencia, y el `orgId` de una publicación no cambia. El borrado es definitivo; para "ocultar" una publicación está `estado: 'adoptado'`.
+- No hay GET de publicaciones: el catálogo y el panel leen directo de Firestore (`where('orgId', '==', ...)`).
+- Marcadores en el código: `// CONFIGURAR:` para valores que cambian según el entorno o la asociación; `// PENDIENTE (Módulo N):` para tareas que quedan para un módulo futuro.
 
 ## Pendientes con datos reales
 
 - Hoy existe solo `organizaciones/refugio-demo` (datos ficticios, WhatsApp falso). Cuando estén los datos reales: cambiar `orgId` y datos en `seed.js`, correr `npm run seed` y **borrar `refugio-demo`** desde la consola.
 - Cada asociación necesita su cuenta de Mercado Pago con credenciales de producción (access token). Para la demo se usan credenciales de prueba.
 
+## Pendientes para el módulo 6 (imágenes)
+
+- Al borrar una publicación, borrar sus imágenes de Cloudinary antes que el documento (marcado con `// PENDIENTE (Módulo 6):` en el DELETE de `publicaciones.js`).
+
+## Pendientes para el módulo 7 (solicitudes)
+
+- Las solicitudes de una publicación borrada quedan con un `publicacionId` inexistente; el GET admin tiene que tolerarlo (por ejemplo, mostrando "publicación eliminada").
+
 ## Pendientes para el módulo 8 (deploy)
 
 - **Clave privada en Render:** pegar `FIREBASE_PRIVATE_KEY` en el panel con saltos de línea reales (multilínea), o agregar el `.replace(/\\n/g, '\n')` en `src/config/firebase.js`. Si se pega con `\n` literales, el servidor falla al arrancar con `Failed to parse private key`.
+
+## Pendientes para el módulo 9 (pagos)
+
+- Si llega un pago para una publicación urgente ya borrada, el webhook tiene que registrar igual el pago en `pagos` sin romperse.
 
 ## Pendientes para el módulo 10 (suscripciones)
 
