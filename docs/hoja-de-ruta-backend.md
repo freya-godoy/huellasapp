@@ -14,8 +14,8 @@
 |1|Setup del backend|Express + firebase-admin + endpoint `/api/health` que confirma la conexión con Firestore|`feature/setup-backend`|Terminado|
 |2|Modelo de datos y reglas de Firestore|Estructura de las colecciones; reglas (escritura bloqueada, lectura pública solo de lo que usa el catálogo); script seed con la primera asociación|`feature/modelo-datos`|Terminado|
 |3|Autenticación y permisos|Primera admin en Firebase Auth + `usuarios/{uid}`; middleware que verifica el ID token y carga `orgId` y rol|`feature/auth`|Terminado|
-|4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Siguiente|
-|5|Publicaciones|Alta, edición y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Pendiente|
+|4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Terminado|
+|5|Publicaciones|Alta, edición y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Siguiente|
 |6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación|`feature/imagenes`|Pendiente|
 |7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Pendiente|
 |8|Deploy en Render|Variables de entorno, CORS para el dominio del frontend, prueba final en producción; URL pública necesaria para los webhooks de Mercado Pago|`feature/deploy`|Pendiente|
@@ -42,11 +42,13 @@ huellasapp/
     ├── scripts/
     │   └── seed.js         (crea una organización con create(); falla si ya existe)
     └── src/
-        ├── index.js        (app Express, rutas /api/health, /api/health/db y /api/admin/yo, listen)
+        ├── index.js        (app Express, express.json(), rutas /api/health, /api/health/db y /api/admin/yo; monta los routers)
         ├── config/
         │   └── firebase.js (initializeApp con cert(...) desde process.env, exporta db y auth)
-        └── middlewares/
-            └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
+        ├── middlewares/
+        │   └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
+        └── rutas/
+            └── organizacion.js (PATCH de la organización propia, con validación y limpieza)
 ```
 
 Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1.
@@ -56,6 +58,7 @@ Endpoints:
 - `GET /api/health` → `{ ok: true }`
 - `GET /api/health/db` → `{ ok: true, colecciones: [...] }` (usa `db.listCollections()`; confirma credenciales y conexión)
 - `GET /api/admin/yo` (requiere `Authorization: Bearer <idToken>`) → `{ uid, orgId, rol }`. 401 sin token o con token inválido; 403 si la usuaria no tiene documento en `usuarios`.
+- `PATCH /api/admin/organizacion` (requiere Bearer) → edita la organización de la admin logueada (`orgId` sale de `req.usuario`). Body parcial con cualquiera de: `nombre`, `alias` (texto no vacío), `whatsapp` (10 a 15 dígitos, string), `cbu` (22 dígitos, string), `nivelesPadrinazgo` (`[{ nombre, monto > 0 }]`), `insumos` (`[string]`). Responde `{ ok: true, cambios }`. 400 si un campo es inválido o no vino ningún campo permitido; 401 sin token; 403 si es superadmin (`orgId` null).
 
 ## Modelo de datos
 
@@ -90,7 +93,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Express 5: los errores en rutas `async` se capturan solos (sin try/catch) y responden 500. Excepción: en `verificarToken` se usa try/catch solo en `verifyIdToken`, para responder 401 (error del cliente) en vez de 500.
 - `FIREBASE_PRIVATE_KEY` se lee sin `.replace(/\\n/g, '\n')` (YAGNI): en local, Node expande los `\n` del `.env` entre comillas dobles. Confirmado funcionando.
 - Puerto: `process.env.PORT || 3000` (Render asigna el puerto).
-- `express.json()` se agrega recién cuando haya rutas POST/PUT.
+- `express.json()` global en `index.js` desde el Módulo 4. Con JSON mal formado responde 400 solo (en HTML; el frontend nunca manda JSON roto).
 - Pruebas de API con Thunder Client (extensión de VS Code).
 - Reglas: todo denegado por defecto. Lectura pública de `organizaciones` y `publicaciones`; `usuarios` solo el propio documento; el resto sin acceso. Ninguna escritura desde el cliente (el Admin SDK ignora las reglas).
 - Lo que está en `organizaciones` y `publicaciones` es público entero: nada privado puede ir ahí.
@@ -100,8 +103,16 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Las admins se crean a mano en la consola: usuaria en Authentication + documento `usuarios/{uid}` (ID = uid) con `orgId` y `rol`. Sin endpoint de alta por ahora (YAGNI). Login solo con correo/contraseña y **registro público bloqueado** (Authentication → Configuración → Acciones del usuario).
 - Autenticación: el frontend manda `Authorization: Bearer <ID token>`. `verificarToken` lo valida con `auth.verifyIdToken()` y lee `usuarios/{uid}`. Firebase Auth solo confirma la identidad; los permisos (`orgId`, `rol`) salen de `usuarios`, no de custom claims. Deja `req.usuario = { uid, orgId, rol }` para las rutas.
 - 401 = no sabemos quién es (falta el token o es inválido/vencido); 403 = sabemos quién es pero no tiene documento en `usuarios`.
-- Las rutas van directo en `index.js` mientras sean pocas; el `express.Router` por módulo arranca en el Módulo 4.
+- Rutas: las de health y `/api/admin/yo` siguen en `index.js`; desde el Módulo 4 cada módulo tiene su `express.Router` en `src/rutas/`, montado con `app.use('/api/...', verificarToken, router)` para proteger todas sus rutas de una vez.
 - Pruebas con token sin frontend: `POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=<Web API Key>` (Auth en None) con `{ email, password, returnSecureToken: true }` → usar `idToken` como Bearer. El token dura 1 hora. La Web API Key (`AIza...`) está en Configuración del proyecto → Tus apps → `huellasapp-web`.
+- Organización: la admin edita solo la suya. El `orgId` sale siempre de `req.usuario`, nunca de la URL ni del body; por eso la ruta va en singular (`/api/admin/organizacion`).
+- Sin GET de organización en el backend: el frontend la lee directo de Firestore (lectura pública).
+- La superadmin (`orgId` null) recibe 403 en rutas de una asociación. Si más adelante necesita editar organizaciones, se resuelve en ese momento.
+- Validación con un objeto `VALIDACIONES` (campo → `{ valido, error }`): sus claves son la lista de campos editables y cualquier otro campo del body se ignora. Los textos se recortan con `trim()` antes de validar. Ante el primer campo inválido responde 400 y no guarda nada.
+- `whatsapp` y `cbu` se validan y guardan como string (un número pasaría el regex y el CBU perdería precisión).
+- Limpieza antes de guardar: de cada nivel solo `{ nombre, monto }` (nombre con trim) y los insumos con trim, porque `organizaciones` es pública y no debe guardar campos de más.
+- Edición con `update()` (no `set()`): toca solo los campos enviados. Los arrays (`nivelesPadrinazgo`, `insumos`) se reemplazan enteros; el frontend manda la lista completa.
+- Si el `orgId` de una admin apunta a una organización inexistente, `update()` falla y responde 500 a propósito: es un dato mal cargado, no un error del cliente.
 
 ## Pendientes con datos reales
 
@@ -111,6 +122,10 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 ## Pendientes para el módulo 8 (deploy)
 
 - **Clave privada en Render:** pegar `FIREBASE_PRIVATE_KEY` en el panel con saltos de línea reales (multilínea), o agregar el `.replace(/\\n/g, '\n')` en `src/config/firebase.js`. Si se pega con `\n` literales, el servidor falla al arrancar con `Failed to parse private key`.
+
+## Pendientes para el módulo 10 (suscripciones)
+
+- Cambiar el monto de un nivel de padrinazgo desde el panel no modifica las suscripciones ya creadas en Mercado Pago: siguen cobrando el monto viejo. Definir con la asociación si se respeta el monto anterior o se actualizan.
 
 ## Mensaje de arranque para cada sesión nueva
 
