@@ -3,8 +3,11 @@
 import express from 'express';
 import { db } from './config/firebase.js';
 import { verificarToken } from './middlewares/verificarToken.js';
+import { organizacionRouter } from './rutas/organizacion.js';
 
 const app = express();
+// Convierte el body JSON de los requests en req.body (necesario para PATCH/POST)
+app.use(express.json());
 
 // Health check simple: confirma que el proceso está vivo (no toca la base)
 app.get('/api/health', (req, res) => { res.json({ ok: true }) });
@@ -19,6 +22,10 @@ app.get('/api/admin/yo', verificarToken, (req, res) => {
     res.json(req.usuario);
 
 });
+
+// Rutas admin de la organización. verificarToken corre antes de cualquier ruta del router,
+// así todas quedan protegidas sin repetirlo en cada una.
+app.use('/api/admin/organizacion', verificarToken, organizacionRouter);
 // CONFIGURAR: en Render el puerto lo asigna la plataforma por la variable PORT
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
