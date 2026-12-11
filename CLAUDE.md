@@ -61,7 +61,7 @@ Endpoints de prueba (puerto 3000 o `PORT`):
 
 ## Configuración y secretos
 
-- Copiar `backend/.env.example` a `backend/.env` y completar `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL` y `FIREBASE_PRIVATE_KEY`.
+- Copiar `backend/.env.example` a `backend/.env` y completar `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` y `CLOUDINARY_URL`.
 - **Nunca leas, muestres ni commitees** `.env` ni archivos de credenciales. Si necesitás saber qué variables existen, mirá `.env.example`.
 
 ## Git
