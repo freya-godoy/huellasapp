@@ -16,8 +16,8 @@
 |3|Autenticación y permisos|Primera admin en Firebase Auth + `usuarios/{uid}`; middleware que verifica el ID token y carga `orgId` y rol|`feature/auth`|Terminado|
 |4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Terminado|
 |5|Publicaciones|Alta, edición, borrado y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Terminado|
-|6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación; borrado de las imágenes al eliminar la publicación|`feature/imagenes`|Siguiente|
-|7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Pendiente|
+|6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación; borrado de una imagen y de todas al eliminar la publicación|`feature/imagenes`|Terminado|
+|7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Siguiente|
 |8|Deploy en Render|Variables de entorno, CORS para el dominio del frontend, prueba final en producción; URL pública necesaria para los webhooks de Mercado Pago|`feature/deploy`|Pendiente|
 |9|Mercado Pago: pagos|Carga del access token de cada asociación en `credenciales`; donaciones (montos rápidos + monto libre) y aportes a casos urgentes con Checkout Pro; webhook que registra el pago en `pagos` y actualiza `recaudado`; pruebas en sandbox|`feature/mp-pagos`|Pendiente|
 |10|Mercado Pago: suscripciones|Niveles de padrinazgo como suscripción mensual creada desde la app; registro en `suscripciones`|`feature/mp-suscripciones`|Pendiente|
@@ -46,13 +46,14 @@ huellasapp/
         ├── config/
         │   └── firebase.js (initializeApp con cert(...) desde process.env, exporta db y auth)
         ├── middlewares/
+        │   ├── recibirImagenes.js (multer en memoria: JPG/PNG/WebP, máx. 2 MB y 5 archivos; errores 400 en español)
         │   └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
         └── rutas/
             ├── organizacion.js (PATCH de la organización propia, con validación y limpieza)
-            └── publicaciones.js (POST, PATCH y DELETE de publicaciones de la asociación propia)
+            └── publicaciones.js (POST, PATCH y DELETE de publicaciones; subida y borrado de imágenes en Cloudinary)
 ```
 
-Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1.
+Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1, `multer` ^2.5.0, `cloudinary` ^2.11.0.
 
 Endpoints:
 
@@ -62,7 +63,9 @@ Endpoints:
 - `PATCH /api/admin/organizacion` (requiere Bearer) → edita la organización de la admin logueada (`orgId` sale de `req.usuario`). Body parcial con cualquiera de: `nombre`, `alias` (texto no vacío), `whatsapp` (10 a 15 dígitos, string), `cbu` (22 dígitos, string), `nivelesPadrinazgo` (`[{ nombre, monto > 0 }]`), `insumos` (`[string]`). Responde `{ ok: true, cambios }`. 400 si un campo es inválido o no vino ningún campo permitido; 401 sin token; 403 si es superadmin (`orgId` null).
 - `POST /api/admin/publicaciones` (requiere Bearer) → crea una publicación en la asociación de la admin. Todos los campos son obligatorios: `nombre`, `especie`, `sexo`, `edad`, `tamanio`, `descripcion` (puede ir vacía), `estado`, `enAdopcion`, `buscaPadrinos` (booleanos) y `urgente` (`null` o `{ motivo, meta > 0 }`). Tiene que tener al menos una causa. El backend agrega `orgId`, `imagenes: []`, `urgente.recaudado: 0` y las fechas. Responde 201 `{ ok: true, id }`. 400 si falta o es inválido un campo o no tiene causa; 403 si es superadmin.
 - `PATCH /api/admin/publicaciones/:id` (requiere Bearer) → edición parcial con los mismos campos; el cambio rápido de estado es `{ estado }`. Conserva `urgente.recaudado`. Responde `{ ok: true, cambios }`. 400 si un campo es inválido, si no vino ningún campo o si queda sin causa; 404 si no existe o es de otra asociación.
-- `DELETE /api/admin/publicaciones/:id` (requiere Bearer) → borra la publicación. Responde `{ ok: true }`. 404 si no existe o es de otra asociación.
+- `DELETE /api/admin/publicaciones/:id` (requiere Bearer) → borra las imágenes de la publicación en Cloudinary y después el documento. Responde `{ ok: true }`. 404 si no existe o es de otra asociación.
+- `POST /api/admin/publicaciones/:id/imagenes` (requiere Bearer, `multipart/form-data`, campo `imagenes`) → sube las imágenes a Cloudinary (carpeta `huellasapp/<orgId>`) y agrega `{ url, publicId }` a `imagenes`. Responde 201 `{ ok: true, imagenes }`. 400 si no vino ningún archivo, si un archivo no es JPG/PNG/WebP, pesa más de 2 MB o viene en otro campo, o si la publicación pasaría de 5 imágenes; 404 si no existe o es de otra asociación.
+- `DELETE /api/admin/publicaciones/:id/imagenes` (requiere Bearer) → body `{ publicId }`; borra la imagen de Cloudinary y la saca de `imagenes`. Responde `{ ok: true }`. 400 si `publicId` no es un texto no vacío; 404 si la publicación no existe, es de otra asociación o la imagen no es de esa publicación.
 
 ## Modelo de datos
 
@@ -126,16 +129,20 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - `urgente: null` quita el caso y su recaudado; el historial queda en `pagos`. Si se vuelve a activar, `recaudado` arranca en 0.
 - El DELETE no usa transacción: solo chequea pertenencia, y el `orgId` de una publicación no cambia. El borrado es definitivo; para "ocultar" una publicación está `estado: 'adoptado'`.
 - No hay GET de publicaciones: el catálogo y el panel leen directo de Firestore (`where('orgId', '==', ...)`).
+- Cloudinary se configura solo con la variable `CLOUDINARY_URL` (el SDK la lee de `process.env`), sin archivo de configuración.
+- multer con `memoryStorage` (en Render el disco no es persistente), dentro del middleware `recibirImagenes`, que lo corre a mano para responder 400 en lugar de 500 cuando rechaza un archivo. Límites marcados con `// CONFIGURAR:`: 5 imágenes por publicación, 2 MB por archivo, JPG/PNG/WebP.
+- Las imágenes se suben como data URI base64 con `cloudinary.uploader.upload` (evita `upload_stream` y sus callbacks), en paralelo, en la carpeta `huellasapp/<orgId>`.
+- `imagenes` se modifica con `arrayUnion` / `arrayRemove`, sin transacción. `arrayRemove` recibe el objeto leído de Firestore porque compara `url` y `publicId`.
+- El `publicId` del borrado va en el body (lleva `/` por la carpeta). Se verifica que esté en `imagenes` de esa publicación: si no, una admin podría borrar de Cloudinary imágenes de otra asociación.
+- Al borrar una imagen o una publicación, primero se borra en Cloudinary y después en Firestore: si algo falla en el medio, reintentar completa el trabajo (`destroy` de una imagen ya borrada no tira error).
+- Se usa `uploader.destroy` por imagen y no `api.delete_resources`, porque la Admin API tiene límite de llamadas por hora en el plan gratuito.
+- Límites aceptados (YAGNI): si una subida falla a mitad de camino, las imágenes ya subidas quedan huérfanas en Cloudinary; dos subidas simultáneas podrían pasar el máximo; el `mimetype` lo declara el cliente, así que un archivo disfrazado lo rechaza Cloudinary con 500 (no se guarda nada).
 - Marcadores en el código: `// CONFIGURAR:` para valores que cambian según el entorno o la asociación; `// PENDIENTE (Módulo N):` para tareas que quedan para un módulo futuro.
 
 ## Pendientes con datos reales
 
 - Hoy existe solo `organizaciones/refugio-demo` (datos ficticios, WhatsApp falso). Cuando estén los datos reales: cambiar `orgId` y datos en `seed.js`, correr `npm run seed` y **borrar `refugio-demo`** desde la consola.
 - Cada asociación necesita su cuenta de Mercado Pago con credenciales de producción (access token). Para la demo se usan credenciales de prueba.
-
-## Pendientes para el módulo 6 (imágenes)
-
-- Al borrar una publicación, borrar sus imágenes de Cloudinary antes que el documento (marcado con `// PENDIENTE (Módulo 6):` en el DELETE de `publicaciones.js`).
 
 ## Pendientes para el módulo 7 (solicitudes)
 
@@ -144,6 +151,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 ## Pendientes para el módulo 8 (deploy)
 
 - **Clave privada en Render:** pegar `FIREBASE_PRIVATE_KEY` en el panel con saltos de línea reales (multilínea), o agregar el `.replace(/\\n/g, '\n')` en `src/config/firebase.js`. Si se pega con `\n` literales, el servidor falla al arrancar con `Failed to parse private key`.
+- **Cloudinary en Render:** cargar `CLOUDINARY_URL` en las variables de entorno del panel.
 
 ## Pendientes para el módulo 9 (pagos)
 

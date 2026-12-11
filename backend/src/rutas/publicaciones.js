@@ -1,8 +1,10 @@
-// Rutas admin de publicaciones: alta, edición y borrado de las publicaciones de la asociación de la admin.
+// Rutas admin de publicaciones: alta, edición, borrado e imágenes de las publicaciones de la asociación de la admin.
 // El orgId sale siempre de req.usuario (lo carga verificarToken), nunca de la URL ni del body.
 // No hay GET: el catálogo y el panel leen las publicaciones directo de Firestore (lectura pública).
 import { Router } from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
+import { recibirImagenes, MAX_IMAGENES } from '../middlewares/recibirImagenes.js';
+import { v2 as cloudinary } from 'cloudinary'; // toma la configuración sola de CLOUDINARY_URL
 import { db } from '../config/firebase.js';
 
 export const publicacionesRouter = Router();
@@ -62,8 +64,9 @@ function validarCampos(body, esAlta) {
 
 // Indica si el documento leído existe y pertenece a la asociación de la admin.
 // Si no existe o es de otra asociación respondemos 404 igual, para no revelar IDs ajenos.
-// La usan el PATCH y el DELETE.
+// La usan el PATCH, el DELETE y las rutas de imágenes.
 const esDeLaOrg = (snap, orgId) => snap.exists && snap.data().orgId === orgId;
+
 
 // Middleware del router: la superadmin (orgId null) no pertenece a ninguna asociación,
 // así que no puede crear, editar ni borrar publicaciones. Corre antes de todas las rutas de este archivo.
@@ -96,7 +99,7 @@ publicacionesRouter.post('/', async (req, res) => {
     const publicacion = {
         ...campos,
         orgId: req.usuario.orgId, // siempre de la admin logueada, nunca del body
-        imagenes: [], // se cargan en el Módulo 6 (Cloudinary)
+        imagenes: [], // se suben después con POST /:id/imagenes
         creadoEn: FieldValue.serverTimestamp(),
         actualizadoEn: FieldValue.serverTimestamp(),
     };
@@ -163,10 +166,89 @@ publicacionesRouter.patch('/:id', async (req, res) => {
     res.json({ ok: true, cambios: resultado.cambios });
 });
 
+// POST /api/admin/publicaciones/:id/imagenes
+// Sube una o más imágenes (multipart/form-data, campo "imagenes") a Cloudinary
+// y agrega { url, publicId } al array imagenes de la publicación.
+publicacionesRouter.post('/:id/imagenes', recibirImagenes, async (req, res) => {
+    const { orgId } = req.usuario;
+
+    // ?. porque si el request no es multipart, multer no crea req.files
+    if (!req.files?.length) {
+        return res.status(400).json({ error: 'No se envió ninguna imagen' });
+    }
+
+    const ref = db.collection('publicaciones').doc(req.params.id);
+    const snap = await ref.get();
+    if (!esDeLaOrg(snap, orgId)) {
+        return res.status(404).json({ error: 'Publicación no encontrada' });
+    }
+
+    // Contamos las que ya tiene más las nuevas, antes de subir nada a Cloudinary
+    const cantidadActual = snap.data().imagenes.length;
+    if (cantidadActual + req.files.length > MAX_IMAGENES) {
+        return res.status(400).json({
+            error: `La publicación puede tener como máximo ${MAX_IMAGENES} imágenes (ya tiene ${cantidadActual})`,
+        });
+    }
+
+    // Sube todas en paralelo; cada una devuelve { url, publicId }
+    const nuevas = await Promise.all(
+        req.files.map(async (archivo) => {
+            // Data URI: Cloudinary acepta el archivo como texto base64 con su tipo
+            const dataUri = `data:${archivo.mimetype};base64,${archivo.buffer.toString('base64')}`;
+            // CONFIGURAR: carpeta en Cloudinary, separada por asociación
+            const resultado = await cloudinary.uploader.upload(dataUri, { folder: `huellasapp/${orgId}` });
+            // secure_url = URL https para mostrarla; public_id = lo que se usa para borrarla
+            return { url: resultado.secure_url, publicId: resultado.public_id };
+        })
+    );
+
+    // arrayUnion agrega al array de forma atómica (no pisa imágenes subidas al mismo tiempo)
+    await ref.update({
+        imagenes: FieldValue.arrayUnion(...nuevas),
+        actualizadoEn: FieldValue.serverTimestamp(),
+    });
+
+    res.status(201).json({ ok: true, imagenes: nuevas });
+});
+// DELETE /api/admin/publicaciones/:id/imagenes
+// Borra una imagen de la publicación: primero de Cloudinary y después del array imagenes.
+// Body: { publicId }. Va en el body y no en la URL porque el publicId lleva "/" (la carpeta).
+publicacionesRouter.delete('/:id/imagenes', async (req, res) => {
+    const { publicId } = req.body || {}; // || {} por si el request no trae JSON
+
+    if (typeof publicId !== 'string' || publicId === '') {
+        return res.status(400).json({ error: 'publicId debe ser un texto no vacío' });
+    }
+
+    const ref = db.collection('publicaciones').doc(req.params.id);
+    const snap = await ref.get();
+    if (!esDeLaOrg(snap, req.usuario.orgId)) {
+        return res.status(404).json({ error: 'Publicación no encontrada' });
+    }
+
+    // La imagen tiene que ser de esta publicación: así nadie puede borrar
+    // de Cloudinary una imagen ajena mandando su publicId
+    const imagen = snap.data().imagenes.find((img) => img.publicId === publicId);
+    if (!imagen) {
+        return res.status(404).json({ error: 'Imagen no encontrada en esta publicación' });
+    }
+
+    // Primero Cloudinary: si después falla Firestore, se puede reintentar
+    // (destroy de una imagen ya borrada responde { result: 'not found' } sin tirar error)
+    await cloudinary.uploader.destroy(publicId);
+
+    // arrayRemove saca el elemento idéntico (url y publicId), por eso le pasamos el objeto encontrado
+    await ref.update({
+        imagenes: FieldValue.arrayRemove(imagen),
+        actualizadoEn: FieldValue.serverTimestamp(),
+    });
+
+    res.json({ ok: true });
+});
 // DELETE /api/admin/publicaciones/:id
-// Borra una publicación de la asociación de la admin.
+// Borra una publicación de la asociación de la admin, junto con sus imágenes de Cloudinary.
 // Sin transacción: solo chequeamos de quién es, y el orgId de una publicación nunca cambia.
-// PENDIENTE (Módulo 6): antes de borrar el documento, borrar también sus imágenes de Cloudinary.
 publicacionesRouter.delete('/:id', async (req, res) => {
     const ref = db.collection('publicaciones').doc(req.params.id);
 
@@ -174,6 +256,11 @@ publicacionesRouter.delete('/:id', async (req, res) => {
     if (!esDeLaOrg(snap, req.usuario.orgId)) {
         return res.status(404).json({ error: 'Publicación no encontrada' });
     }
+
+    // Primero las imágenes de Cloudinary (en paralelo) y después el documento:
+    // si algo falla en el medio, reintentar el DELETE termina el trabajo sin dejar imágenes huérfanas
+    const { imagenes } = snap.data();
+    await Promise.all(imagenes.map((img) => cloudinary.uploader.destroy(img.publicId)));
 
     await ref.delete();
     res.json({ ok: true });
