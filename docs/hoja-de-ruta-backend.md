@@ -17,8 +17,8 @@
 |4|Organizaciones|Endpoints admin para editar datos de la asociación (WhatsApp, Alias/CBU, niveles de padrinazgo, insumos)|`feature/organizaciones`|Terminado|
 |5|Publicaciones|Alta, edición, borrado y cambio rápido de estado, flags de causa (adopción / padrinos / urgente con meta y recaudado), filtrado por `orgId`|`feature/publicaciones`|Terminado|
 |6|Imágenes (Cloudinary)|multer + subida a Cloudinary, URLs asociadas a la publicación; borrado de una imagen y de todas al eliminar la publicación|`feature/imagenes`|Terminado|
-|7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp|`feature/solicitudes`|Siguiente|
-|8|Deploy en Render|Variables de entorno, CORS para el dominio del frontend, prueba final en producción; URL pública necesaria para los webhooks de Mercado Pago|`feature/deploy`|Pendiente|
+|7|Solicitudes de adopción|POST público con validación, honeypot y express-rate-limit; GET admin con datos para el link de WhatsApp; PATCH de estado|`feature/solicitudes`|Terminado|
+|8|Deploy en Render|Variables de entorno, CORS para el dominio del frontend, prueba final en producción; URL pública necesaria para los webhooks de Mercado Pago|`feature/deploy`|Siguiente|
 |9|Mercado Pago: pagos|Carga del access token de cada asociación en `credenciales`; donaciones (montos rápidos + monto libre) y aportes a casos urgentes con Checkout Pro; webhook que registra el pago en `pagos` y actualiza `recaudado`; pruebas en sandbox|`feature/mp-pagos`|Pendiente|
 |10|Mercado Pago: suscripciones|Niveles de padrinazgo como suscripción mensual creada desde la app; registro en `suscripciones`|`feature/mp-suscripciones`|Pendiente|
 
@@ -42,18 +42,20 @@ huellasapp/
     ├── scripts/
     │   └── seed.js         (crea una organización con create(); falla si ya existe)
     └── src/
-        ├── index.js        (app Express, express.json(), rutas /api/health, /api/health/db y /api/admin/yo; monta los routers)
+        ├── index.js        (app Express, express.json(), rutas /api/health, /api/health/db y /api/admin/yo; monta los routers públicos y admin)
         ├── config/
         │   └── firebase.js (initializeApp con cert(...) desde process.env, exporta db y auth)
         ├── middlewares/
         │   ├── recibirImagenes.js (multer en memoria: JPG/PNG/WebP, máx. 2 MB y 5 archivos; errores 400 en español)
-        │   └── verificarToken.js (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
+        │   ├── soloAdminDeOrg.js  (403 si la usuaria no tiene orgId, o sea la superadmin; va después de verificarToken)
+        │   └── verificarToken.js  (verifica el ID token, lee usuarios/{uid} y carga req.usuario)
         └── rutas/
             ├── organizacion.js (PATCH de la organización propia, con validación y limpieza)
-            └── publicaciones.js (POST, PATCH y DELETE de publicaciones; subida y borrado de imágenes en Cloudinary)
+            ├── publicaciones.js (POST, PATCH y DELETE de publicaciones; subida y borrado de imágenes en Cloudinary)
+            └── solicitudes.js  (POST público con validación, honeypot y rate limit; GET y PATCH de estado para el panel)
 ```
 
-Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1, `multer` ^2.5.0, `cloudinary` ^2.11.0.
+Dependencias: `express` ^5.3.0, `firebase-admin` ^14.5.1, `multer` ^2.5.0, `cloudinary` ^2.11.0, `express-rate-limit` ^8.7.6.
 
 Endpoints:
 
@@ -66,6 +68,9 @@ Endpoints:
 - `DELETE /api/admin/publicaciones/:id` (requiere Bearer) → borra las imágenes de la publicación en Cloudinary y después el documento. Responde `{ ok: true }`. 404 si no existe o es de otra asociación.
 - `POST /api/admin/publicaciones/:id/imagenes` (requiere Bearer, `multipart/form-data`, campo `imagenes`) → sube las imágenes a Cloudinary (carpeta `huellasapp/<orgId>`) y agrega `{ url, publicId }` a `imagenes`. Responde 201 `{ ok: true, imagenes }`. 400 si no vino ningún archivo, si un archivo no es JPG/PNG/WebP, pesa más de 2 MB o viene en otro campo, o si la publicación pasaría de 5 imágenes; 404 si no existe o es de otra asociación.
 - `DELETE /api/admin/publicaciones/:id/imagenes` (requiere Bearer) → body `{ publicId }`; borra la imagen de Cloudinary y la saca de `imagenes`. Responde `{ ok: true }`. 400 si `publicId` no es un texto no vacío; 404 si la publicación no existe, es de otra asociación o la imagen no es de esa publicación.
+- `POST /api/solicitudes` (público, sin token) → body con `publicacionId`, `nombre`, `telefono` (10 a 15 dígitos con código de país, string), `zona`, `vivienda` (`propia` | `alquiler`), `mascotasActuales` y `mensaje` (pueden ir vacíos). El backend agrega `orgId` (de la publicación), `estado: 'nueva'` y `creadoEn`. Responde 201 `{ ok: true }`. 400 si un campo falta o es inválido; 404 si la publicación no existe, no está en adopción o está adoptada; 429 si la IP pasó el límite (5 cada 15 minutos). Si viene el honeypot `sitioWeb` completo responde 201 sin guardar.
+- `GET /api/admin/solicitudes` (requiere Bearer) → `{ solicitudes: [...] }` de la asociación, de la más nueva a la más vieja, cada una con `id`, sus campos, `creadoEn` en ISO y `nombrePublicacion` (`null` si la publicación fue borrada). 403 si es superadmin.
+- `PATCH /api/admin/solicitudes/:id` (requiere Bearer) → body `{ estado }` (`nueva` | `contactada` | `cerrada`); cualquier otro campo se ignora. Responde `{ ok: true, estado }`. 400 si el estado es inválido; 404 si no existe o es de otra asociación.
 
 ## Modelo de datos
 
@@ -86,6 +91,8 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - `solicitudes/{id}` — ID automático. Sin acceso desde el cliente.
   `orgId`, `publicacionId`, `nombre`, `telefono`, `zona`, `vivienda: 'propia' | 'alquiler'`,
   `mascotasActuales`, `mensaje`, `estado: 'nueva' | 'contactada' | 'cerrada'`, `creadoEn`
+  `telefono` con código de país y solo dígitos (para `wa.me/<telefono>`); `mascotasActuales` y `mensaje` son texto libre (pueden ir vacíos).
+  Índice compuesto creado a mano en la consola: `orgId` ascendente + `creadoEn` descendente (lo usa el GET admin).
 - `credenciales/{orgId}` — Sin acceso desde el cliente. `mpAccessToken`.
 - `pagos/{id}` — ID = id del pago en Mercado Pago (evita duplicados con `create()`). Sin acceso desde el cliente.
   `orgId`, `tipo: 'donacion' | 'urgente'`, `publicacionId` (null si es donación general), `monto`, `creadoEn`
@@ -110,7 +117,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Las admins se crean a mano en la consola: usuaria en Authentication + documento `usuarios/{uid}` (ID = uid) con `orgId` y `rol`. Sin endpoint de alta por ahora (YAGNI). Login solo con correo/contraseña y **registro público bloqueado** (Authentication → Configuración → Acciones del usuario).
 - Autenticación: el frontend manda `Authorization: Bearer <ID token>`. `verificarToken` lo valida con `auth.verifyIdToken()` y lee `usuarios/{uid}`. Firebase Auth solo confirma la identidad; los permisos (`orgId`, `rol`) salen de `usuarios`, no de custom claims. Deja `req.usuario = { uid, orgId, rol }` para las rutas.
 - 401 = no sabemos quién es (falta el token o es inválido/vencido); 403 = sabemos quién es pero no tiene documento en `usuarios`.
-- Rutas: las de health y `/api/admin/yo` siguen en `index.js`; desde el Módulo 4 cada módulo tiene su `express.Router` en `src/rutas/`, montado con `app.use('/api/...', verificarToken, router)` para proteger todas sus rutas de una vez.
+- Rutas: las de health y `/api/admin/yo` siguen en `index.js`; cada módulo tiene su `express.Router` en `src/rutas/`. Los routers admin se montan con `app.use('/api/admin/...', verificarToken, soloAdminDeOrg, router)` para proteger todas sus rutas de una vez; los públicos sin middlewares. `/api/admin/yo` no lleva `soloAdminDeOrg` (la superadmin también lo usa).
 - Pruebas con token sin frontend: `POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=<Web API Key>` (Auth en None) con `{ email, password, returnSecureToken: true }` → usar `idToken` como Bearer. El token dura 1 hora. La Web API Key (`AIza...`) está en Configuración del proyecto → Tus apps → `huellasapp-web`.
 - Organización: la admin edita solo la suya. El `orgId` sale siempre de `req.usuario`, nunca de la URL ni del body; por eso la ruta va en singular (`/api/admin/organizacion`).
 - Sin GET de organización en el backend: el frontend la lee directo de Firestore (lectura pública).
@@ -121,7 +128,7 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Edición con `update()` (no `set()`): toca solo los campos enviados. Los arrays (`nivelesPadrinazgo`, `insumos`) se reemplazan enteros; el frontend manda la lista completa.
 - Si el `orgId` de una admin apunta a una organización inexistente, `update()` falla y responde 500 a propósito: es un dato mal cargado, no un error del cliente.
 - Publicaciones: el mismo patrón `VALIDACIONES` que en organización, con `validarCampos(body, esAlta)` compartido. En el alta todos los campos son obligatorios (`urgente: null` si no es urgente); en la edición se validan solo los que vienen.
-- La superadmin queda bloqueada con un middleware `router.use` en el router de publicaciones (403), en lugar de repetir el chequeo en cada ruta.
+- La superadmin se bloquea con el middleware compartido `soloAdminDeOrg` (403), montado en `index.js` para organización, publicaciones y solicitudes. Reemplaza los chequeos que estaban repetidos en cada router.
 - Toda publicación tiene al menos una causa (`enAdopcion`, `buscaPadrinos` o `urgente`); si no, no aparecería en ningún catálogo. En el PATCH se chequea sobre el resultado final (`{ ...actual, ...cambios }`).
 - El cambio rápido de estado usa el mismo PATCH, sin endpoint aparte (YAGNI).
 - Pertenencia con `esDeLaOrg(snap, orgId)`. Si la publicación no existe o es de otra asociación responde 404 en los dos casos, para no revelar IDs ajenos.
@@ -137,6 +144,13 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Al borrar una imagen o una publicación, primero se borra en Cloudinary y después en Firestore: si algo falla en el medio, reintentar completa el trabajo (`destroy` de una imagen ya borrada no tira error).
 - Se usa `uploader.destroy` por imagen y no `api.delete_resources`, porque la Admin API tiene límite de llamadas por hora en el plan gratuito.
 - Límites aceptados (YAGNI): si una subida falla a mitad de camino, las imágenes ya subidas quedan huérfanas en Cloudinary; dos subidas simultáneas podrían pasar el máximo; el `mimetype` lo declara el cliente, así que un archivo disfrazado lo rechaza Cloudinary con 500 (no se guarda nada).
+- Solicitudes: el `orgId` sale de la publicación, nunca del body (el formulario es público). Solo se aceptan si la publicación existe, tiene `enAdopcion: true` y no está `adoptado` (`en_tratamiento` y `en_proceso` se aceptan).
+- `vivienda: 'alquiler'` se acepta en el backend: si una asociación no adopta a inquilinos, lo avisa el frontend (otras asociaciones podrían aceptarlos).
+- `publicacionId` se valida como ID automático de Firestore (20 letras y números): un `/` haría que `.doc()` apunte a otra ruta y respondería 500. Los textos del formulario tienen largo máximo porque el endpoint es público.
+- Honeypot `sitioWeb`: el frontend lo esconde con CSS. Si llega completo se responde 201 sin guardar, para que el bot no se entere.
+- `express-rate-limit` solo en el POST público: 5 intentos cada 15 minutos por IP (`// CONFIGURAR:`), contando también los 400. No más bajo porque muchas IPs móviles son compartidas (CGNAT). Contadores en memoria: se reinician con el servidor (alcanza con una instancia).
+- GET admin de solicitudes: `where` + `orderBy` con índice compuesto creado a mano. Los nombres de las publicaciones se leen con un solo `db.getAll` sobre los IDs sin repetir. `creadoEn` se manda con `.toDate()` (si no, el JSON queda `{ _seconds, _nanoseconds }`). El link de WhatsApp lo arma el frontend con `telefono`.
+- PATCH de solicitudes: solo cambia `estado`, en cualquier dirección (se puede corregir un error), sin transacción ni `actualizadoEn`.
 - Marcadores en el código: `// CONFIGURAR:` para valores que cambian según el entorno o la asociación; `// PENDIENTE (Módulo N):` para tareas que quedan para un módulo futuro.
 
 ## Pendientes con datos reales
@@ -144,14 +158,11 @@ Colecciones planas; todo lo de una asociación lleva `orgId`. Fechas con `FieldV
 - Hoy existe solo `organizaciones/refugio-demo` (datos ficticios, WhatsApp falso). Cuando estén los datos reales: cambiar `orgId` y datos en `seed.js`, correr `npm run seed` y **borrar `refugio-demo`** desde la consola.
 - Cada asociación necesita su cuenta de Mercado Pago con credenciales de producción (access token). Para la demo se usan credenciales de prueba.
 
-## Pendientes para el módulo 7 (solicitudes)
-
-- Las solicitudes de una publicación borrada quedan con un `publicacionId` inexistente; el GET admin tiene que tolerarlo (por ejemplo, mostrando "publicación eliminada").
-
 ## Pendientes para el módulo 8 (deploy)
 
 - **Clave privada en Render:** pegar `FIREBASE_PRIVATE_KEY` en el panel con saltos de línea reales (multilínea), o agregar el `.replace(/\\n/g, '\n')` en `src/config/firebase.js`. Si se pega con `\n` literales, el servidor falla al arrancar con `Failed to parse private key`.
 - **Cloudinary en Render:** cargar `CLOUDINARY_URL` en las variables de entorno del panel.
+- **Rate limit detrás del proxy de Render:** agregar `app.set('trust proxy', 1)` en `index.js` (marcado con `// PENDIENTE (Módulo 8):` en `solicitudes.js`); sin eso todas las personas comparten el mismo límite.
 
 ## Pendientes para el módulo 9 (pagos)
 
