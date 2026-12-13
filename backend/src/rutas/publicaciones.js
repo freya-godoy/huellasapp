@@ -1,5 +1,6 @@
 // Rutas admin de publicaciones: alta, edición, borrado e imágenes de las publicaciones de la asociación de la admin.
 // El orgId sale siempre de req.usuario (lo carga verificarToken), nunca de la URL ni del body.
+// La superadmin queda afuera antes de llegar acá (soloAdminDeOrg en index.js).
 // No hay GET: el catálogo y el panel leen las publicaciones directo de Firestore (lectura pública).
 import { Router } from 'express';
 import { FieldValue } from 'firebase-admin/firestore';
@@ -66,16 +67,6 @@ function validarCampos(body, esAlta) {
 // Si no existe o es de otra asociación respondemos 404 igual, para no revelar IDs ajenos.
 // La usan el PATCH, el DELETE y las rutas de imágenes.
 const esDeLaOrg = (snap, orgId) => snap.exists && snap.data().orgId === orgId;
-
-
-// Middleware del router: la superadmin (orgId null) no pertenece a ninguna asociación,
-// así que no puede crear, editar ni borrar publicaciones. Corre antes de todas las rutas de este archivo.
-publicacionesRouter.use((req, res, next) => {
-    if (!req.usuario.orgId) {
-        return res.status(403).json({ error: 'Esta ruta es solo para admins de una asociación' });
-    }
-    next();
-});
 
 // POST /api/admin/publicaciones
 // Alta de una publicación en la asociación de la admin logueada.
@@ -211,6 +202,7 @@ publicacionesRouter.post('/:id/imagenes', recibirImagenes, async (req, res) => {
 
     res.status(201).json({ ok: true, imagenes: nuevas });
 });
+
 // DELETE /api/admin/publicaciones/:id/imagenes
 // Borra una imagen de la publicación: primero de Cloudinary y después del array imagenes.
 // Body: { publicId }. Va en el body y no en la URL porque el publicId lleva "/" (la carpeta).
@@ -246,6 +238,7 @@ publicacionesRouter.delete('/:id/imagenes', async (req, res) => {
 
     res.json({ ok: true });
 });
+
 // DELETE /api/admin/publicaciones/:id
 // Borra una publicación de la asociación de la admin, junto con sus imágenes de Cloudinary.
 // Sin transacción: solo chequeamos de quién es, y el orgId de una publicación nunca cambia.

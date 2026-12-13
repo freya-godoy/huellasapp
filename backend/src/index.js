@@ -3,8 +3,10 @@
 import express from 'express';
 import { db } from './config/firebase.js';
 import { verificarToken } from './middlewares/verificarToken.js';
+import { soloAdminDeOrg } from './middlewares/soloAdminDeOrg.js';
 import { organizacionRouter } from './rutas/organizacion.js';
 import { publicacionesRouter } from './rutas/publicaciones.js';
+import { solicitudesPublicasRouter, solicitudesAdminRouter } from './rutas/solicitudes.js';
 
 const app = express();
 
@@ -20,18 +22,20 @@ app.get('/api/health/db', async (req, res) => {
     res.json({ ok: true, colecciones: colecciones.map((c) => c.id) });
 });
 
-// Devuelve los datos de la admin logueada (uid, orgId, rol).
-// verificarToken corre antes: si el token falta, es inválido o la usuaria no está en "usuarios", corta ahí.
+// Devuelve los datos de la usuaria logueada (uid, orgId, rol).
+// No lleva soloAdminDeOrg: la superadmin también tiene que poder consultar quién es.
 app.get('/api/admin/yo', verificarToken, (req, res) => {
     res.json(req.usuario);
 });
 
-// Rutas admin de la organización. verificarToken corre antes de cualquier ruta del router,
-// así todas quedan protegidas sin repetirlo en cada una.
-app.use('/api/admin/organizacion', verificarToken, organizacionRouter);
+// Rutas admin: verificarToken identifica a la usuaria y soloAdminDeOrg deja pasar solo a admins
+// de una asociación (la superadmin recibe 403). Corren antes de cualquier ruta del router.
+app.use('/api/admin/organizacion', verificarToken, soloAdminDeOrg, organizacionRouter);
+app.use('/api/admin/publicaciones', verificarToken, soloAdminDeOrg, publicacionesRouter);
+app.use('/api/admin/solicitudes', verificarToken, soloAdminDeOrg, solicitudesAdminRouter);
 
-// Rutas admin de publicaciones (alta, edición y borrado), protegidas con verificarToken
-app.use('/api/admin/publicaciones', verificarToken, publicacionesRouter);
+// Formulario público de solicitudes de adopción (sin login)
+app.use('/api/solicitudes', solicitudesPublicasRouter);
 
 // CONFIGURAR: en Render el puerto lo asigna la plataforma por la variable PORT
 const PORT = process.env.PORT || 3000;

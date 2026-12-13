@@ -55,13 +55,9 @@ const VALIDACIONES = {
 
 // PATCH /api/admin/organizacion
 // Edición parcial: valida y actualiza solo los campos permitidos que vengan en el body.
+// La superadmin ya quedó afuera antes de llegar acá (soloAdminDeOrg en index.js).
 organizacionRouter.patch('/', async (req, res) => {
   const { orgId } = req.usuario;
-
-  // La superadmin no pertenece a ninguna asociación (orgId null): esta ruta no es para ella
-  if (!orgId) {
-    return res.status(403).json({ error: 'Esta ruta es solo para admins de una asociación' });
-  }
 
   // Si el request no trae JSON, Express 5 deja req.body en undefined: usamos {} para no romper
   const body = req.body || {};
