@@ -1,6 +1,7 @@
 // Punto de entrada del backend: crea la app Express, registra las rutas bajo /api
 // y levanta el servidor.
 import express from 'express';
+import cors from 'cors';
 import { db } from './config/firebase.js';
 import { verificarToken } from './middlewares/verificarToken.js';
 import { soloAdminDeOrg } from './middlewares/soloAdminDeOrg.js';
@@ -9,6 +10,19 @@ import { publicacionesRouter } from './rutas/publicaciones.js';
 import { solicitudesPublicasRouter, solicitudesAdminRouter } from './rutas/solicitudes.js';
 
 const app = express();
+
+// En Render hay un proxy delante del servidor: esto hace que req.ip sea la IP real de la persona
+// (leída de X-Forwarded-For) y no la del proxy. Sin esto, el rate limit de solicitudes
+// trataría a todas las personas como una sola.
+// CONFIGURAR: 1 = confiar en un solo salto de proxy (el de Render)
+app.set('trust proxy', 1);
+
+// CORS: solo los dominios de ORIGENES_PERMITIDOS pueden llamar a la API desde el navegador.
+// También responde solo los OPTIONS (preflight) que el navegador manda antes de los PATCH/DELETE
+// y de los pedidos con header Authorization.
+// Los pedidos sin header Origin (Thunder Client, webhooks de Mercado Pago) no se ven afectados.
+// CONFIGURAR: ORIGENES_PERMITIDOS en el .env y en Render, separados por coma y sin espacios
+app.use(cors({ origin: process.env.ORIGENES_PERMITIDOS.split(',') }));
 
 // Convierte el body JSON de los requests en req.body (necesario para PATCH/POST)
 app.use(express.json());

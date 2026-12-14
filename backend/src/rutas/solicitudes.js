@@ -31,8 +31,6 @@ const VALIDACIONES = {
 
 // Limita cuántas solicitudes puede mandar una misma IP, para frenar spam y bots.
 // Los contadores viven en memoria: se reinician si se reinicia el servidor (alcanza con una sola instancia).
-// PENDIENTE (Módulo 8): en Render hay un proxy delante; sin app.set('trust proxy', 1) en index.js,
-// req.ip sería la del proxy y todas las personas compartirían el mismo límite.
 const limitarSolicitudes = rateLimit({
     // CONFIGURAR: ventana de tiempo y cantidad de intentos por IP (no muy bajo: muchas IPs móviles son compartidas)
     windowMs: 15 * 60 * 1000, // 15 minutos, en milisegundos
