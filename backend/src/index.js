@@ -30,6 +30,13 @@ app.use(express.json());
 // Health check simple: confirma que el proceso está vivo (no toca la base)
 app.get('/api/health', (req, res) => { res.json({ ok: true }) });
 
+// TEMPORAL (Módulo 8, Paso 4): muestra qué IP ve Express detrás del proxy de Render,
+// para confirmar que trust proxy está bien configurado. Borrar después de probar.
+app.get('/api/ip', (req, res) => {
+    // req.ip: la IP que usa el rate limit; x-forwarded-for: la cadena completa que armó el proxy
+    res.json({ ip: req.ip, xForwardedFor: req.get('x-forwarded-for') });
+});
+
 // Health check de la base: lista las colecciones para confirmar credenciales y conexión con Firestore
 app.get('/api/health/db', async (req, res) => {
     const colecciones = await db.listCollections();
